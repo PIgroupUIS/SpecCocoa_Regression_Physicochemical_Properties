@@ -1,8 +1,14 @@
+import warnings
+warnings.filterwarnings("ignore")
+warnings.filterwarnings("ignore", category=UserWarning)
 import os
+os.environ['MPLBACKEND'] = 'Agg'
 import h5py
 import joblib
 import numpy as np
 
+import matplotlib
+matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 import pandas as pd
 from scipy.io import loadmat
@@ -31,7 +37,7 @@ def compute_sam(a, b):
 # =#=#=#=#=#=#=#=#=#=#=#=#=#=#=#=#=#=#=#=#=#=#=#=#=#=#=#=#=#=#=#=#=#=#=#=#=#=#=#=#=#=#=#=#=#=#=#=#
 
 
-base_dir = "data/raw_dataset/Spectral_signatures_of_cocoa_beans"
+base_dir = "data/raw_dataset"
 output_dir = "data"
 os.makedirs(output_dir, exist_ok=True)
 wavelenghts_path = '22_11_2024/Optical_lab_spectral/VIS'

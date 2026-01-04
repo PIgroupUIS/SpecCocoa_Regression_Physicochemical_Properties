@@ -27,15 +27,42 @@ def download_file(url, dest):
         bar.close()
 
 def extract_rar(rar_path, extract_to):
-    # Configure unrar.exe from methods/utils/
-    project_root = os.path.dirname(os.path.dirname(os.path.dirname(__file__)))
-    unrar_path = os.path.join(project_root, "methods", "utils", "unrar.exe")
+    import platform
+    import subprocess
     
-    if not os.path.exists(unrar_path):
-        raise FileNotFoundError(f"unrar.exe not found at: {unrar_path}")
+    # Detect operating system
+    system = platform.system()
     
-    rarfile.UNRAR_TOOL = unrar_path
-    print(f"Using unrar: {unrar_path}")
+    if system == "Windows":
+        # Configure unrar.exe from methods/utils/ for Windows
+        project_root = os.path.dirname(os.path.dirname(os.path.dirname(__file__)))
+        unrar_path = os.path.join(project_root, "methods", "utils", "unrar.exe")
+        
+        if os.path.exists(unrar_path):
+            rarfile.UNRAR_TOOL = unrar_path
+            print(f"Using unrar: {unrar_path}")
+        else:
+            print("Warning: unrar.exe not found, trying system unrar...")
+    else:
+        # For Linux/Mac, use system unrar
+        unrar_path = shutil.which("unrar")
+        if unrar_path:
+            rarfile.UNRAR_TOOL = unrar_path
+            print(f"Using system unrar: {unrar_path}")
+        else:
+            # Try 7z as fallback
+            seven_zip = shutil.which("7z")
+            if seven_zip:
+                print(f"Using 7z for extraction: {seven_zip}")
+                result = subprocess.run([seven_zip, "x", rar_path, f"-o{extract_to}", "-y"], 
+                                        capture_output=True, text=True)
+                if result.returncode == 0:
+                    print(f"Extracted to: {extract_to}")
+                    return True
+                else:
+                    raise Exception(f"7z extraction failed: {result.stderr}")
+            else:
+                raise FileNotFoundError("Neither unrar nor 7z found. Install with: sudo apt install unrar or sudo apt install p7zip-full")
     
     if not rarfile.is_rarfile(rar_path):
         raise ValueError(f"Not a valid RAR file: {rar_path}")

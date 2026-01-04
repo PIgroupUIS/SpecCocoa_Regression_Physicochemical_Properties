@@ -47,8 +47,16 @@ class SpectralNet(nn.Module):
 
         m = Y.shape[0]
         _, R = torch.linalg.qr(Y)
-        R = R + 1e-8  # Add a small value to the diagonal to avoid division by zero
-        orthonorm_weights = np.sqrt(m) * torch.inverse(R)
+        # Add regularization to diagonal to avoid singular matrix
+        R = R + torch.eye(R.shape[0], device=R.device) * 1e-6
+        
+        # Use pseudoinverse instead of inverse for numerical stability
+        try:
+            orthonorm_weights = np.sqrt(m) * torch.linalg.pinv(R)
+        except:
+            # Fallback to identity if inversion fails
+            orthonorm_weights = torch.eye(R.shape[0], device=R.device)
+            
         return orthonorm_weights
 
     def forward(

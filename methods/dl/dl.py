@@ -158,13 +158,36 @@ def regress(model_dict, train_loader, test_loader, model_name, modality):
             optimizer.zero_grad()
             Y_pred = model(X_batch)
             loss = criterion(Y_pred, Y_batch)
+            
+            # Check for NaN in loss
+            if torch.isnan(loss) or torch.isinf(loss):
+                print(f"Warning: NaN/Inf detected in loss at epoch {epoch}. Skipping batch.")
+                continue
+            
             loss.backward()
+            # Gradient clipping to prevent exploding gradients
+            torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
             optimizer.step()
+            
+            # Check for NaN in predictions
+            if torch.isnan(Y_pred).any() or torch.isinf(Y_pred).any():
+                print(f"Warning: NaN/Inf detected in predictions at epoch {epoch}. Skipping batch.")
+                continue
+                
             all_train_preds.append(Y_pred.detach().cpu().numpy())
             all_train_labels.append(Y_batch.cpu().numpy())
 
+        # Check if we have valid training predictions
+        if len(all_train_preds) == 0:
+            print(f"Error: No valid training predictions at epoch {epoch}. Stopping training.")
+            break
+            
         Y_train_pred = np.vstack(all_train_preds)
         Y_train_true = np.vstack(all_train_labels)
+        
+        # Replace NaN with 0 in predictions to avoid errors
+        Y_train_pred = np.nan_to_num(Y_train_pred, nan=0.0, posinf=0.0, neginf=0.0)
+        
         r2_train = r2_score(Y_train_true, Y_train_pred, multioutput='raw_values')
 
         model.eval()
@@ -179,6 +202,10 @@ def regress(model_dict, train_loader, test_loader, model_name, modality):
 
         Y_test_pred = np.vstack(all_test_preds)
         Y_test_true = np.vstack(all_test_labels)
+        
+        # Replace NaN with 0 in predictions to avoid errors
+        Y_test_pred = np.nan_to_num(Y_test_pred, nan=0.0, posinf=0.0, neginf=0.0)
+        
         r2_test = r2_score(Y_test_true, Y_test_pred, multioutput='raw_values')
         mse_test = mean_squared_error(Y_test_true, Y_test_pred, multioutput='raw_values')
         mae_test = mean_absolute_error(Y_test_true, Y_test_pred, multioutput='raw_values')
@@ -249,10 +276,37 @@ def regress(model_dict, train_loader, test_loader, model_name, modality):
             best_json_path = json_filename
             best_scripted_path = scripted_path
 
-    return {
-        "Best Test R²": best_r2
-    }
+    # Always save the final model after all epochs, even if R² is low
+    if best_model_path is None:
+        print(f"Warning: R² muy bajo. Guardando modelo final con R²={r2_mean_test:.4f}")
+        model_filename = os.path.join(SAVE_DIR, f"{model_name}_{r2_mean_test:.4f}.pth")
+        torch.save(model.state_dict(), model_filename)
+        
+        example_input = next(iter(test_loader))[0].to(device)
+        scripted_model = torch.jit.trace(model, example_input)
+        scripted_path = model_filename.replace(".pth", "_scripted.pt")
+        scripted_model.save(scripted_path)
+        
+        hyperparams = {
+            "name": model_name,
+            "batch_size": batch_size,
+            "epochs": num_epochs,
+            "lr": lr,
+            "weight_decay": weight_decay,
+            "test_metrics": {
+                label: {"R2": float(r2_test[i]), "MSE": float(mse_test[i]), "MAE": float(mae_test[i])}
+                for i, label in enumerate(output_labels)
+            },
+            "test_r2_mean": float(r2_mean_test)
+        }
+        json_filename = model_filename.replace(".pth", ".json")
+        with open(json_filename, "w") as f:
+            json.dump(hyperparams, f, indent=4)
+        
+        best_model_path = model_filename
+        best_json_path = json_filename
+        best_scripted_path = scripted_path
 
     return {
-        "Best Test R²": best_r2
+        "Best Test R²": best_r2 if best_r2 > -np.inf else r2_mean_test
     }

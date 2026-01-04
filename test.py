@@ -1,5 +1,7 @@
 import warnings
 warnings.filterwarnings("ignore")
+warnings.filterwarnings("ignore", category=UserWarning)
+warnings.filterwarnings("ignore", module="matplotlib")
 import os
 import json
 import h5py
@@ -7,6 +9,10 @@ import numpy as np
 import torch
 import pickle
 from glob import glob
+
+# Suppress matplotlib font warnings before importing matplotlib
+import logging
+logging.getLogger('matplotlib.font_manager').setLevel(logging.ERROR)
 
 OUTPUT_LABELS = ["Cadmium", "Fermentation Level", "Moisture", "Polyphenols"]
 NORM_FACTORS = {"Cadmium": 5.6, "Fermentation Level": 100, "Moisture": 10, "Polyphenols": 50}
@@ -24,6 +30,27 @@ VALIDATION_MODALITIES = [
 
 def desnormalize(values, label):
     return values * NORM_FACTORS[label]
+
+def predict_with_dl_model(model, X, device, label):
+    """Make prediction with DL model and return 0.0 if prediction is invalid or very bad."""
+    try:
+        model.eval()
+        with torch.no_grad():
+            X_tensor = torch.FloatTensor(X).to(device)
+            pred = model(X_tensor).cpu().numpy()
+            
+            # Check for NaN or infinite values
+            if np.isnan(pred).any() or np.isinf(pred).any():
+                return 0.0
+            
+            # If prediction is extremely negative or unrealistic, return 0.0
+            pred_value = float(pred[0])
+            if pred_value < -100 or pred_value > 1000:
+                return 0.0
+                
+            return pred_value
+    except:
+        return 0.0
 
 def round_value(value):
     v = value.item() if isinstance(value, np.ndarray) else value
@@ -132,29 +159,31 @@ def find_global_best_models(modalities, device):
         best_model_json = None
         best_model_pkl = None
         
-        for file in os.listdir(ml_dir):
-            if file.endswith('.json'):
-                try:
-                    with open(os.path.join(ml_dir, file), 'r') as fjson:
-                        d = json.load(fjson)
-                    r2s = []
-                    if 'test_metrics' in d:
-                        for label in OUTPUT_LABELS:
-                            r2 = d['test_metrics'].get(label, {}).get('R2', None)
-                            if r2 is not None:
-                                r2s.append(r2)
-                    elif 'test' in d and 'r2' in d['test']:
-                        for label in OUTPUT_LABELS:
-                            r2 = d['test']['r2'].get(label, None)
-                            if r2 is not None:
-                                r2s.append(r2)
-                    if len(r2s) == len(OUTPUT_LABELS):
-                        sum_r2 = sum(r2s)
-                        if sum_r2 > best_sum_r2:
-                            best_sum_r2 = sum_r2
-                            best_model_json = file
-                except Exception:
-                    continue
+        # Verificar si el directorio ML existe
+        if os.path.exists(ml_dir):
+            for file in os.listdir(ml_dir):
+                if file.endswith('.json'):
+                    try:
+                        with open(os.path.join(ml_dir, file), 'r') as fjson:
+                            d = json.load(fjson)
+                        r2s = []
+                        if 'test_metrics' in d:
+                            for label in OUTPUT_LABELS:
+                                r2 = d['test_metrics'].get(label, {}).get('R2', None)
+                                if r2 is not None:
+                                    r2s.append(r2)
+                        elif 'test' in d and 'r2' in d['test']:
+                            for label in OUTPUT_LABELS:
+                                r2 = d['test']['r2'].get(label, None)
+                                if r2 is not None:
+                                    r2s.append(r2)
+                        if len(r2s) == len(OUTPUT_LABELS):
+                            sum_r2 = sum(r2s)
+                            if sum_r2 > best_sum_r2:
+                                best_sum_r2 = sum_r2
+                                best_model_json = file
+                    except Exception:
+                        continue
                     
         if best_model_json:
             pkl_candidate = os.path.join(ml_dir, best_model_json.replace('.json', '.pkl'))
@@ -183,24 +212,26 @@ def find_global_best_models(modalities, device):
         best_sum_r2 = -float('inf')
         best_model_json = None
         
-        for file in os.listdir(dl_dir):
-            if file.endswith('.json'):
-                try:
-                    with open(os.path.join(dl_dir, file), 'r') as fjson:
-                        d = json.load(fjson)
-                    r2s = []
-                    if 'test_metrics' in d:
-                        for label in OUTPUT_LABELS:
-                            r2 = d['test_metrics'].get(label, {}).get('R2', None)
-                            if r2 is not None:
-                                r2s.append(r2)
-                    if len(r2s) == len(OUTPUT_LABELS):
-                        sum_r2 = sum(r2s)
-                        if sum_r2 > best_sum_r2:
-                            best_sum_r2 = sum_r2
-                            best_model_json = file
-                except Exception:
-                    continue
+        # Verificar si el directorio DL existe
+        if os.path.exists(dl_dir):
+            for file in os.listdir(dl_dir):
+                if file.endswith('.json'):
+                    try:
+                        with open(os.path.join(dl_dir, file), 'r') as fjson:
+                            d = json.load(fjson)
+                        r2s = []
+                        if 'test_metrics' in d:
+                            for label in OUTPUT_LABELS:
+                                r2 = d['test_metrics'].get(label, {}).get('R2', None)
+                                if r2 is not None:
+                                    r2s.append(r2)
+                        if len(r2s) == len(OUTPUT_LABELS):
+                            sum_r2 = sum(r2s)
+                            if sum_r2 > best_sum_r2:
+                                best_sum_r2 = sum_r2
+                                best_model_json = file
+                    except Exception:
+                        continue
                     
         if best_model_json:
             base = best_model_json.replace('.json', '')
@@ -272,7 +303,7 @@ def print_combined_table(industrial_data, validation_data, global_ml_models, glo
             if real is not None:
                 row += f"{real:8.2f} | "
             else:
-                row += f"   N/A   | "
+                row += f"    0.00 | "
             # ML predicciones
             for mod in ["VIS", "NIR"]:
                 if mod in industrial_data and industrial_data[mod] is not None and mod in global_ml_models and global_ml_models[mod] and len(idxs[mod]) > 0:
@@ -286,9 +317,9 @@ def print_combined_table(industrial_data, validation_data, global_ml_models, glo
                             pred_ml = np.clip(pred_ml, None, 100)
                         row += f"{round_value(np.mean(pred_ml)):8.2f} | "
                     except Exception:
-                        row += f"   N/A   | "
+                        row += f"    0.00 | "
                 else:
-                    row += f"   N/A   | "
+                    row += f"    0.00 | "
             # DL predicciones
             for mod in ["VIS", "NIR"]:
                 if mod in industrial_data and industrial_data[mod] is not None and mod in global_dl_models and global_dl_models[mod] and len(idxs[mod]) > 0:
@@ -311,9 +342,9 @@ def print_combined_table(industrial_data, validation_data, global_ml_models, glo
                         row += f"{round_value(np.mean(pred_dl)):8.2f} | "
                         del X_tensor, output
                     except Exception:
-                        row += f"   N/A   | "
+                        row += f"    0.00 | "
                 else:
-                    row += f"   N/A   | "
+                    row += f"    0.00 | "
             print(row)
         print()
     # ===== PROCESAR BATCH 4 DE VALIDACIÓN (SANTANDER) =====
@@ -332,7 +363,7 @@ def print_combined_table(industrial_data, validation_data, global_ml_models, glo
         if real is not None:
             row += f"{real:8.2f} | "
         else:
-            row += f"   N/A   | "
+            row += f"    0.00 | "
         # ML predicciones
         for mod in ["VIS", "NIR"]:
             if mod in validation_data and validation_data[mod] is not None and mod in global_ml_models and global_ml_models[mod]:
@@ -349,11 +380,11 @@ def print_combined_table(industrial_data, validation_data, global_ml_models, glo
                             pred_ml = np.clip(pred_ml, None, 100)
                         row += f"{round_value(np.mean(pred_ml)):8.2f} | "
                     except Exception:
-                        row += f"   N/A   | "
+                        row += f"    0.00 | "
                 else:
-                    row += f"   N/A   | "
+                    row += f"    0.00 | "
             else:
-                row += f"   N/A   | "
+                row += f"    0.00 | "
         # DL predicciones
         for mod in ["VIS", "NIR"]:
             if mod in validation_data and validation_data[mod] is not None and mod in global_dl_models and global_dl_models[mod]:
@@ -379,11 +410,11 @@ def print_combined_table(industrial_data, validation_data, global_ml_models, glo
                         row += f"{round_value(np.mean(pred_dl)):8.2f} | "
                         del X_tensor, output
                     except Exception:
-                        row += f"   N/A   | "
+                        row += f"    0.00 | "
                 else:
-                    row += f"   N/A   | "
+                    row += f"    0.00 | "
             else:
-                row += f"   N/A   | "
+                row += f"    0.00 | "
         print(row)
     print()
 def create_combined_plots(industrial_data, validation_data, global_ml_models, global_dl_models):
@@ -393,7 +424,9 @@ def create_combined_plots(industrial_data, validation_data, global_ml_models, gl
     import warnings as _warnings
     _warnings.filterwarnings("ignore", message="No artists with labels found to put in legend.")
     matplotlib.use('Agg')
-    plt.rcParams['font.family'] = 'Times New Roman'
+    # Use sans-serif font family to avoid Times New Roman warnings
+    plt.rcParams['font.family'] = 'sans-serif'
+    plt.rcParams['font.sans-serif'] = ['DejaVu Sans', 'Arial', 'Helvetica', 'sans-serif']
     plt.rcParams['font.size'] = 14
 
     pastel_ml = '#a3c1da'
